@@ -1,0 +1,79 @@
+# SignuDoc (Estario fork) on staging. Spec: estario docs/superpowers/specs/2026-12-18-estario-sign-signudoc.md
+# Mail never leaves the box: everything goes to the mailpit sandbox.
+name: signudoc-staging
+services:
+  app:
+    image: ghcr.io/slavamaevski/signudoc@sha256:00a9cc7b724dacf9a59bfd2a2101d58a23f63ce3183d6cacd8662ec1be6155f6
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    environment:
+      DATABASE_URL: postgres://signudoc:${POSTGRES_PASSWORD}@db:5432/signudoc
+      APP_URL: https://sign-staging.estario.pro
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
+      SETUP_TOKEN: ${SETUP_TOKEN}
+      CRON_SECRET: ${CRON_SECRET}
+      EMAIL_DRIVER: smtp
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      EMAIL_FROM: "Estario Sign <sign@staging.estario.pro>"
+      NODE_EXTRA_CA_CERTS: /certs/ca.pem
+      CLIENT_IP_HEADER: cf-connecting-ip
+    volumes:
+      - files:/app/.data
+      - ./certs/ca.pem:/certs/ca.pem:ro
+    mem_limit: 1g
+    cpus: 1.5
+    networks: [internal, dokploy-network]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: dokploy-network
+      traefik.http.routers.signudoc-stage-http.entrypoints: web
+      traefik.http.routers.signudoc-stage-http.rule: Host(`sign-staging.estario.pro`)
+      traefik.http.routers.signudoc-stage.entrypoints: websecure
+      traefik.http.routers.signudoc-stage.rule: Host(`sign-staging.estario.pro`)
+      traefik.http.routers.signudoc-stage.tls.certresolver: letsencrypt
+      traefik.http.services.signudoc-stage.loadbalancer.server.port: "3000"
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: signudoc
+      POSTGRES_DB: signudoc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U signudoc -d signudoc"]
+      interval: 3s
+      retries: 30
+    mem_limit: 512m
+    networks: [internal]
+  mailpit:
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    environment:
+      MP_SMTP_TLS_CERT: /certs/mail.pem
+      MP_SMTP_TLS_KEY: /certs/mail.key
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      MP_MAX_MESSAGES: "2000"
+    volumes: [./certs:/certs:ro]
+    ports: ["127.0.0.1:18025:8025"]
+    mem_limit: 128m
+    networks: [internal]
+  cron:
+    image: curlimages/curl:8.11.1
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      CRON_SECRET: ${CRON_SECRET}
+    entrypoint: ["sh", "-c", "while true; do sleep 21600; for p in retention webhooks; do curl -fsS -m 120 -H \"Authorization: Bearer $$CRON_SECRET\" http://app:3000/api/internal/$$p >/dev/null || echo \"$$p failed\"; done; done"]
+    mem_limit: 32m
+    networks: [internal]
+volumes:
+  db: {}
+  files: {}
+networks:
+  internal: {}
+  dokploy-network:
+    external: true
